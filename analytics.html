@@ -880,6 +880,26 @@
 
             <!-- Card Details Tab -->
             <div id="tab-cards" class="tab-content">
+                <div class="stats-grid fade-up" id="cardsPaymentSummary" style="margin-bottom: 1.5rem;">
+                    <div class="stat-card teal">
+                        <div class="stat-label">Total Payments</div>
+                        <div class="stat-value" id="totalPaymentsAmount">₹0</div>
+                        <div class="stat-sub" id="totalPaymentsSub">0 paid cards</div>
+                        <div class="stat-icon">💳</div>
+                    </div>
+                    <div class="stat-card blue">
+                        <div class="stat-label">PG Students</div>
+                        <div class="stat-value" id="pgPaymentsAmount">₹0</div>
+                        <div class="stat-sub" id="pgPaymentsSub">0 PG cards</div>
+                        <div class="stat-icon">🎓</div>
+                    </div>
+                    <div class="stat-card green">
+                        <div class="stat-label">Graduated</div>
+                        <div class="stat-value" id="graduatedPaymentsAmount">₹0</div>
+                        <div class="stat-sub" id="graduatedPaymentsSub">0 Graduated cards</div>
+                        <div class="stat-icon">🏛️</div>
+                    </div>
+                </div>
                 <div class="table-card fade-up">
                     <div class="table-header">
                         <h3>Generated Cards <span id="cardCount" style="color:var(--text-muted);font-weight:400;font-size:0.85rem;"></span></h3>
@@ -1415,7 +1435,7 @@
                                      </div>
                                      <div style="font-size: 0.82rem; color: var(--text-muted); margin-left: 2.85rem; display: flex; flex-direction: column; gap: 0.35rem; width: calc(100% - 2.85rem);">
                                          <div><strong>PG Student:</strong> ${pgText}</div>
-                                         <div><strong>Paid Amount:</strong> ${membershipData ? (membershipData.paid_amount !== undefined && membershipData.paid_amount !== null ? `₹${membershipData.paid_amount}` : `₹${(r.pg_student === true || r.pg_student === 'true' || r.pg_student === 'Yes' || r.pg_student === 1 || r.pg_student === '1') ? '50' : '500'} (est.)`) : '—'}</div>
+                                         <div><strong>Paid Amount:</strong> ${membershipData ? (membershipData.paid_amount !== undefined && membershipData.paid_amount !== null ? `₹${membershipData.paid_amount}` : `₹${isPgStudentFlag(r.pg_student) ? '50' : '500'}`) : '—'}</div>
                                          ${paymentProofUrl ? `
                                              <div style="margin-top: 0.25rem;">
                                                  <strong>Payment Proof:</strong> 
@@ -2294,17 +2314,65 @@
             return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
         }
 
-        function getPaidAmountForCard(card) {
-            if (card.paid_amount !== undefined && card.paid_amount !== null) {
-                return `₹${card.paid_amount}`;
+        function isPgStudentFlag(val) {
+            return val === true || val === 'true' || val === 'Yes' || val === 1 || val === '1';
+        }
+
+        function normalizeMobileKey(mobile) {
+            const digits = String(mobile || '').replace(/\D/g, '');
+            return digits.length >= 10 ? digits.slice(-10) : digits;
+        }
+
+        function findAlumniForCard(card) {
+            const trimmed = String(card.mobile || '').trim();
+            const norm = normalizeMobileKey(trimmed);
+
+            if (trimmed) {
+                const exactMobile = allData.find(r => r.mobile && String(r.mobile).trim() === trimmed);
+                if (exactMobile) return exactMobile;
+                if (norm) {
+                    const normMobile = allData.find(r => r.mobile && normalizeMobileKey(r.mobile) === norm);
+                    if (normMobile) return normMobile;
+                }
+                const exactWa = allData.find(r => r.whatsapp && String(r.whatsapp).trim() === trimmed);
+                if (exactWa) return exactWa;
+                if (norm) {
+                    const normWa = allData.find(r => r.whatsapp && normalizeMobileKey(r.whatsapp) === norm);
+                    if (normWa) return normWa;
+                }
             }
-            // Fallback: look up in allData by matching mobile
-            const match = allData.find(r => r.mobile && card.mobile && String(r.mobile).trim() === String(card.mobile).trim());
+
+            const cardName = String(card.name || '').trim().toLowerCase();
+            if (cardName) {
+                const byName = allData.find(r => r.full_name && String(r.full_name).trim().toLowerCase() === cardName);
+                if (byName) return byName;
+            }
+
+            return null;
+        }
+
+        function getCardPaymentInfo(card) {
+            const match = findAlumniForCard(card);
+            if (card.paid_amount !== undefined && card.paid_amount !== null && card.paid_amount !== '') {
+                const amount = Number(card.paid_amount);
+                if (!Number.isNaN(amount)) {
+                    const isPg = match ? isPgStudentFlag(match.pg_student) : (amount === 50);
+                    return { amount, isPg, category: isPg ? 'pg' : 'graduated', display: `₹${amount}` };
+                }
+            }
             if (match) {
-                const isPg = match.pg_student === true || match.pg_student === 'true' || match.pg_student === 'Yes' || match.pg_student === 1 || match.pg_student === '1';
-                return `₹${isPg ? 50 : 500} (est.)`;
+                const isPg = isPgStudentFlag(match.pg_student);
+                const amount = isPg ? 50 : 500;
+                return { amount, isPg, category: isPg ? 'pg' : 'graduated', display: `₹${amount}` };
             }
-            return '—';
+            if (card.payment_proof_url) {
+                return { amount: 500, isPg: false, category: 'graduated', display: '₹500' };
+            }
+            return { amount: null, isPg: null, category: null, display: '—' };
+        }
+
+        function getPaidAmountForCard(card) {
+            return getCardPaymentInfo(card).display;
         }
 
         /* ── Tabs Logic ── */
@@ -2419,23 +2487,58 @@
                 return true;
             });
             document.getElementById('cardCount').textContent = `— ${data.length} cards`;
+
+            let totalAmount = 0;
+            let totalPaidCount = 0;
+            let pgAmount = 0;
+            let pgCount = 0;
+            let gradAmount = 0;
+            let gradCount = 0;
+
+            const enriched = data.map(r => {
+                const paymentInfo = getCardPaymentInfo(r);
+                if (paymentInfo.amount !== null) {
+                    totalAmount += paymentInfo.amount;
+                    totalPaidCount += 1;
+                    if (paymentInfo.isPg) {
+                        pgAmount += paymentInfo.amount;
+                        pgCount += 1;
+                    } else {
+                        gradAmount += paymentInfo.amount;
+                        gradCount += 1;
+                    }
+                }
+                return { card: r, paymentInfo };
+            });
+
+            document.getElementById('totalPaymentsAmount').textContent = `₹${totalAmount.toLocaleString('en-IN')}`;
+            document.getElementById('totalPaymentsSub').textContent = `${totalPaidCount} paid card${totalPaidCount === 1 ? '' : 's'}`;
+            document.getElementById('pgPaymentsAmount').textContent = `₹${pgAmount.toLocaleString('en-IN')}`;
+            document.getElementById('pgPaymentsSub').textContent = `${pgCount} PG card${pgCount === 1 ? '' : 's'}`;
+            document.getElementById('graduatedPaymentsAmount').textContent = `₹${gradAmount.toLocaleString('en-IN')}`;
+            document.getElementById('graduatedPaymentsSub').textContent = `${gradCount} Graduated card${gradCount === 1 ? '' : 's'}`;
+
             const tbody = document.getElementById('cardsTableBody');
-            if (!data.length) {
+            if (!enriched.length) {
                 tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:3rem;color:var(--text-muted)">No cards found.</td></tr>';
                 return;
             }
-            tbody.innerHTML = data.map((r, i) => {
+            tbody.innerHTML = enriched.map(({ card: r, paymentInfo }, i) => {
                 const proofLink = r.payment_proof_url 
                     ? `<a href="${esc(r.payment_proof_url)}" target="_blank" style="color:var(--brand); text-decoration:underline;" onclick="event.stopPropagation()">View Screenshot ↗</a>` 
                     : '<span style="color:var(--text-muted)">N/A</span>';
-                const paidAmountStr = getPaidAmountForCard(r);
+                const categoryBadge = paymentInfo.category === 'pg'
+                    ? `<span style="margin-left:0.4rem;font-size:0.7rem;font-weight:600;color:#1d4ed8;background:rgba(59,130,246,0.12);padding:0.15rem 0.45rem;border-radius:999px;">PG</span>`
+                    : (paymentInfo.category === 'graduated'
+                        ? `<span style="margin-left:0.4rem;font-size:0.7rem;font-weight:600;color:#15803d;background:rgba(22,163,74,0.12);padding:0.15rem 0.45rem;border-radius:999px;">Graduated</span>`
+                        : '');
                 return `
                 <tr style="cursor:default;">
                     <td style="color:var(--text-muted)">${i + 1}</td>
                     <td><strong>${esc(r.name || '—')}</strong></td>
                     <td>${esc(r.batch || '—')}</td>
                     <td style="color:var(--text-muted)">${esc(r.mobile || '—')}</td>
-                    <td><strong style="color: var(--brand);">${esc(paidAmountStr)}</strong></td>
+                    <td><strong style="color: var(--brand);">${esc(paymentInfo.display)}</strong>${categoryBadge}</td>
                     <td>${proofLink}</td>
                     <td>
                         <div style="display:flex; gap:0.5rem; align-items:center;">
